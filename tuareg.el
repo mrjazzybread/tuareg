@@ -337,6 +337,21 @@ Valid names are `browse-url', `browse-url-firefox', etc."
   :group 'tuareg-faces)
 (tuareg--obsolete-face-var tuareg-font-lock-governing-face)
 
+(defface tuareg-font-lock-gospel-face
+  '((t ()))
+  "Face for the ordinary text of special comments starting with \"(*@\".
+It has no attributes by default, so that the text looks unhighlighted.
+Its presence also keeps the OCaml font-lock rules out of these comments."
+  :group 'tuareg-faces)
+
+(defcustom tuareg-gospel-keywords
+  '("ensures" "preserves" "checks" "raises" "model" "lens" "type" "with"
+    "function" "predicate" "invariant" "consumes" "produces" "modifies"
+    "requires" "open" "let" "in")
+  "Keywords highlighted in special comments starting with \"(*@\"."
+  :type '(repeat string)
+  :group 'tuareg-faces)
+
 (defface tuareg-font-lock-multistage-face
   '((((background light))
      (:foreground "darkblue" :background "lightgray" :bold t))
@@ -590,6 +605,7 @@ Regexp match data 0 points to the chars."
                   '(font-lock-doc-face
                     font-lock-string-face
                     font-lock-comment-face
+                    tuareg-font-lock-gospel-face
                     tuareg-font-lock-error-face
                     tuareg-font-lock-interactive-output-face
                     tuareg-font-lock-interactive-error-face)))
@@ -862,17 +878,47 @@ delimiting the region of interest. "
          beg end))))
   nil)
 
+(defun tuareg-fontify-gospel-comment (state)
+  "Fontify the \"(*@\" comment described by the parse STATE.
+Highlight `tuareg-gospel-keywords' and nested comments, and leave the
+rest of the text plain.  Return nil, as all faces are applied here."
+  (save-excursion
+    (let* ((beg (nth 8 state))
+           (end (progn (parse-partial-sexp (point) (point-max) nil nil state
+                                           'syntax-table)
+                       (point)))
+           (case-fold-search nil)
+           (regexp (concat "\\((\\*\\)\\|"
+                           (regexp-opt tuareg-gospel-keywords 'symbols))))
+      (put-text-property beg end 'face 'tuareg-font-lock-gospel-face)
+      (goto-char (+ beg 3))             ; skip the opening "(*@"
+      (while (re-search-forward regexp end t)
+        (if (not (match-beginning 1))
+            (put-text-property (match-beginning 0) (match-end 0)
+                               'face 'tuareg-font-lock-governing-face)
+          ;; A nested comment: find its end (it may itself nest).
+          (let ((start (match-beginning 1)))
+            (goto-char start)
+            (unless (forward-comment 1)
+              (goto-char end))
+            (put-text-property start (min (point) end)
+                               'face 'font-lock-comment-face))))))
+  nil)
+
 (defun tuareg-font-lock-syntactic-face-function (state)
   "`font-lock-syntactic-face-function' for Tuareg."
   (if (nth 3 state)
       'font-lock-string-face
     (let ((start (nth 8 state)))
-      (if (and (> (point-max) (+ start 2))
-               (eq (char-after (+ start 2)) ?*)
-               (not (eq (char-after (+ start 3)) ?*)))
-          ;; This is a documentation comment
-          (tuareg-fontify-doc-comment state)
-        'font-lock-comment-face))))
+      (cond
+       ((eq (char-after (+ start 2)) ?@)
+        ;; This is a special "(*@" comment
+        (tuareg-fontify-gospel-comment state))
+       ((and (eq (char-after (+ start 2)) ?*)
+             (not (eq (char-after (+ start 3)) ?*)))
+        ;; This is a documentation comment
+        (tuareg-fontify-doc-comment state))
+       (t 'font-lock-comment-face)))))
 
 ;; Initially empty, set in `tuareg--install-font-lock-1'
 (defvar tuareg-font-lock-keywords ()
@@ -1332,6 +1378,7 @@ It must not be used outside fontification purposes."
          (memq face '(font-lock-comment-face
                       font-lock-comment-delimiter-face
                       font-lock-doc-face
+                      tuareg-font-lock-gospel-face
                       tuareg-font-lock-doc-markup-face
                       tuareg-font-lock-doc-verbatim-face
                       font-lock-string-face)))))
