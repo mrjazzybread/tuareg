@@ -347,13 +347,13 @@ Its presence also keeps the OCaml font-lock rules out of these comments."
 (defcustom tuareg-gospel-keywords
   '("ensures" "preserves" "checks" "raises" "model" "lens" "type" "with"
     "function" "predicate" "invariant" "consumes" "produces" "modifies"
-    "requires" "persistent" "open" "let" "in")
+    "requires" "persistent" "open" "let" "in" "default" "mutable")
   "Keywords highlighted in special comments starting with \"(*@\"."
   :type '(repeat string)
   :group 'tuareg-faces)
 
 (defcustom tuareg-gospel-expression-keywords
-  '("if" "then" "else" "old" "fun" "λ")
+  '("if" "then" "else" "old" "fun" "λ" "mod")
   "Words highlighted with `font-lock-keyword-face' in \"(*@\" comments."
   :type '(repeat string)
   :group 'tuareg-faces)
@@ -922,10 +922,10 @@ Eglot faces only exist once a recent enough Eglot has been loaded."
 
 (defun tuareg--gospel-fontify-type (end)
   "Fontify the type starting at point and leave point after it.
-The type stops before an unmatched \")\", a \"=\", \"mutable\", one of
-`tuareg-gospel-keywords', or at END."
+The type stops before an unmatched \")\", a \"=\", a \"▷\", \"mutable\",
+one of `tuareg-gospel-keywords', or at END."
   (tuareg--gospel-skip end)
-  (let ((stop (concat "[()=]\\|" (regexp-opt (cons "mutable" tuareg-gospel-keywords)
+  (let ((stop (concat "[()=▷]\\|" (regexp-opt (cons "mutable" tuareg-gospel-keywords)
                                          'symbols)))
         (depth 0)
         (beg (point))
@@ -1023,6 +1023,25 @@ Leave point alone if this is not an invariant clause."
           (tuareg--gospel-put-face name-beg name-end
                                    'eglot-highlight-symbol-face 'bold))))))
 
+(defun tuareg--gospel-fontify-lens (end)
+  "Fontify the \"lens name : type ▷ type\" declaration after \"lens\".
+Point is just after the keyword, and END is the end of the comment body."
+  (tuareg--gospel-skip end)
+  (when (let ((case-fold-search nil))
+          (looking-at "[[:upper:]][[:alnum:]_']*"))
+    (tuareg--gospel-put-face (point) (match-end 0)
+                             'eglot-semantic-definition
+                             'font-lock-function-name-face)
+    (goto-char (match-end 0))
+    (tuareg--gospel-skip end)
+    (when (eq (char-after) ?:)
+      (forward-char)
+      (tuareg--gospel-fontify-type end)
+      (tuareg--gospel-skip end)
+      (when (eq (char-after) ?▷)
+        (forward-char)
+        (tuareg--gospel-fontify-type end)))))
+
 (defun tuareg-fontify-gospel-comment (state)
   "Fontify the \"(*@\" comment described by the parse STATE.
 Highlight keywords, declarations of functions and predicates, \"model\"
@@ -1056,6 +1075,7 @@ Return nil, as all faces are applied here."
                 ((or "function" "predicate")
                  (tuareg--gospel-fontify-declaration body-end))
                 ("model" (tuareg--gospel-fontify-model body-end))
+                ("lens" (tuareg--gospel-fontify-lens body-end))
                 ("with" (tuareg--gospel-fontify-with body-end))))
           ;; A nested comment: find its end (it may itself nest).
           (let ((start (match-beginning 1)))
