@@ -352,6 +352,12 @@ Its presence also keeps the OCaml font-lock rules out of these comments."
   :type '(repeat string)
   :group 'tuareg-faces)
 
+(defcustom tuareg-gospel-expression-keywords
+  '("if" "then" "else" "old" "fun" "λ")
+  "Words highlighted with `font-lock-keyword-face' in \"(*@\" comments."
+  :type '(repeat string)
+  :group 'tuareg-faces)
+
 (defface tuareg-font-lock-multistage-face
   '((((background light))
      (:foreground "darkblue" :background "lightgray" :bold t))
@@ -995,14 +1001,19 @@ Return nil, as all faces are applied here."
                        end))
            (case-fold-search nil)
            (regexp (concat "\\((\\*\\)\\|"
-                           (regexp-opt tuareg-gospel-keywords 'symbols))))
+                           (regexp-opt (append tuareg-gospel-keywords
+                                               tuareg-gospel-expression-keywords)
+                                       'symbols))))
       (put-text-property beg end 'face 'tuareg-font-lock-gospel-face)
       (goto-char (+ beg 3))             ; skip the opening "(*@"
       (while (re-search-forward regexp end t)
         (if (not (match-beginning 1))
             (progn
-              (put-text-property (match-beginning 0) (match-end 0)
-                                 'face 'tuareg-font-lock-governing-face)
+              (put-text-property
+               (match-beginning 0) (match-end 0) 'face
+               (if (member (match-string 0) tuareg-gospel-expression-keywords)
+                   'font-lock-keyword-face
+                 'tuareg-font-lock-governing-face))
               (when (member (match-string 0) '("function" "predicate"))
                 (tuareg--gospel-fontify-declaration body-end)))
           ;; A nested comment: find its end (it may itself nest).
