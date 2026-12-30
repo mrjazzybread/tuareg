@@ -925,7 +925,7 @@ Eglot faces only exist once a recent enough Eglot has been loaded."
 The type stops before an unmatched \")\", a \"=\", a \"▷\", \"mutable\",
 one of `tuareg-gospel-keywords', or at END."
   (tuareg--gospel-skip end)
-  (let ((stop (concat "[()=▷]\\|" (regexp-opt (cons "mutable" tuareg-gospel-keywords)
+  (let ((stop (concat "[()=▷]\\|" (regexp-opt tuareg-gospel-keywords
                                          'symbols)))
         (depth 0)
         (beg (point))
