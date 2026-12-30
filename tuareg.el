@@ -878,15 +878,121 @@ delimiting the region of interest. "
          beg end))))
   nil)
 
+(defconst tuareg--gospel-lid-re "[[:lower:]_][[:alnum:]_']*"
+  "Regexp matching a lowercase identifier in a \"(*@\" comment.")
+
+(defconst tuareg--gospel-op-name-re
+  (rx "(" (* (in " \t\r\n"))
+      (group-n
+       1 (or
+          ;; Indexing operators, e.g. ".()" or ".%{;..}<-"
+          (seq "." (* (in "-=<>~+*/%!$&?@^.:|"))
+               (or "()" "[]" "{}" "{;..}") (? "<-"))
+          ;; Prefix and infix operators, with Gospel's optional "_"
+          (seq (+ (in "-=<>~+*/\\%!$&?@^.:|#")) (? "_"))
+          ;; Gospel's mixfix operators
+          "[_]" "[->]" "[_.._]" "[.._]" "[_..]" "{}" "{:_:}"
+          ;; Binding operators, e.g. "let*"
+          (seq (or "let" "and") (+ (in "-$&*+/<=>@^|.!%:?~")))
+          ;; Operators spelled as words
+          "mod" "land" "lor" "lxor" "lsl" "lsr" "asr" "or" "not"))
+      (* (in " \t\r\n")) ")")
+  "Regexp matching a parenthesized operator name, the operator in group 1.")
+
+(defun tuareg--gospel-put-face (beg end face fallback)
+  "Put FACE on the text from BEG to END, or FALLBACK if FACE is undefined.
+Eglot faces only exist once a recent enough Eglot has been loaded."
+  (put-text-property beg end 'face (if (facep face) face fallback)))
+
+(defun tuareg--gospel-skip (end)
+  "Skip blanks and nested comments up to END, fontifying the comments."
+  (while (progn
+           (skip-chars-forward " \t\r\n" end)
+           (looking-at-p "(\\*"))
+    (let ((start (point)))
+      (unless (forward-comment 1)
+        (goto-char end))
+      (put-text-property start (point) 'face 'font-lock-comment-face))))
+
+(defun tuareg--gospel-fontify-type (end)
+  "Fontify the type starting at point and leave point after it.
+The type stops before an unmatched \")\", a \"=\", one of
+`tuareg-gospel-keywords', or at END."
+  (tuareg--gospel-skip end)
+  (let ((stop (concat "[()=]\\|" (regexp-opt tuareg-gospel-keywords 'symbols)))
+        (depth 0)
+        (beg (point))
+        (last (point))                  ; end of the last piece of the type
+        done)
+    (while (not (or done (>= (point) end)))
+      (cond
+       ((looking-at-p "(\\*") (tuareg--gospel-skip end))
+       ((and (= depth 0) (looking-at-p stop) (not (eq (char-after) ?\()))
+        (setq done t))
+       (t
+        (let ((start (point)))
+          (cond ((eq (char-after) ?\() (setq depth (1+ depth)) (forward-char))
+                ((eq (char-after) ?\)) (setq depth (1- depth)) (forward-char))
+                ;; A whole word, so that keywords are not found inside it.
+                ((> (skip-chars-forward "[:alnum:]_'" end) 0))
+                (t (forward-char)))
+          (tuareg--gospel-put-face start (point)
+                                   'eglot-semantic-typeParameter
+                                   'font-lock-type-face)
+          (setq last (point)))
+        (tuareg--gospel-skip end))))
+    (when (> last beg)
+      (goto-char last))))
+
+(defun tuareg--gospel-fontify-declaration (end)
+  "Fontify the declaration following \"function\" or \"predicate\".
+Point is just after that keyword, and END is the end of the comment
+body.  Handle the name, the \"(name : type)\" arguments and the
+optional return type."
+  (tuareg--gospel-skip end)
+  (when (looking-at "rec\\_>")
+    (goto-char (match-end 0))
+    (tuareg--gospel-skip end))
+  (when (or (looking-at tuareg--gospel-op-name-re)
+            (looking-at (concat "\\(?1:" tuareg--gospel-lid-re "\\)")))
+    (tuareg--gospel-put-face (match-beginning 1) (match-end 1)
+                             'eglot-semantic-definition
+                             'font-lock-function-name-face)
+    (goto-char (match-end 0))
+    (tuareg--gospel-skip end)
+    (while (eq (char-after) ?\()
+      (forward-char)
+      (tuareg--gospel-skip end)
+      (when (looking-at tuareg--gospel-lid-re)
+        (tuareg--gospel-put-face (point) (match-end 0)
+                                 'font-lock-variable-name-face 'bold)
+        (goto-char (match-end 0))
+        (tuareg--gospel-skip end)
+        (when (eq (char-after) ?:)
+          (forward-char)
+          (tuareg--gospel-fontify-type end)
+          (tuareg--gospel-skip end)
+          (when (eq (char-after) ?\))
+            (forward-char)
+            (tuareg--gospel-skip end)))))
+    (when (eq (char-after) ?:)
+      (forward-char)
+      (tuareg--gospel-fontify-type end))))
+
 (defun tuareg-fontify-gospel-comment (state)
   "Fontify the \"(*@\" comment described by the parse STATE.
-Highlight `tuareg-gospel-keywords' and nested comments, and leave the
-rest of the text plain.  Return nil, as all faces are applied here."
+Highlight `tuareg-gospel-keywords', declarations of functions and
+predicates, and nested comments, and leave the rest of the text plain.
+Return nil, as all faces are applied here."
   (save-excursion
     (let* ((beg (nth 8 state))
            (end (progn (parse-partial-sexp (point) (point-max) nil nil state
                                            'syntax-table)
                        (point)))
+           (body-end (if (and (eq (char-before end) ?\))
+                              (eq (char-before (1- end)) ?*))
+                         (- end 2)
+                       end))
            (case-fold-search nil)
            (regexp (concat "\\((\\*\\)\\|"
                            (regexp-opt tuareg-gospel-keywords 'symbols))))
@@ -894,8 +1000,11 @@ rest of the text plain.  Return nil, as all faces are applied here."
       (goto-char (+ beg 3))             ; skip the opening "(*@"
       (while (re-search-forward regexp end t)
         (if (not (match-beginning 1))
-            (put-text-property (match-beginning 0) (match-end 0)
-                               'face 'tuareg-font-lock-governing-face)
+            (progn
+              (put-text-property (match-beginning 0) (match-end 0)
+                                 'face 'tuareg-font-lock-governing-face)
+              (when (member (match-string 0) '("function" "predicate"))
+                (tuareg--gospel-fontify-declaration body-end)))
           ;; A nested comment: find its end (it may itself nest).
           (let ((start (match-beginning 1)))
             (goto-char start)
