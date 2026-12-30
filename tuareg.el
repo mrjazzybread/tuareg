@@ -347,7 +347,7 @@ Its presence also keeps the OCaml font-lock rules out of these comments."
 (defcustom tuareg-gospel-keywords
   '("ensures" "preserves" "checks" "raises" "model" "lens" "type" "with"
     "function" "predicate" "invariant" "consumes" "produces" "modifies"
-    "requires" "open" "let" "in")
+    "requires" "persistent" "open" "let" "in")
   "Keywords highlighted in special comments starting with \"(*@\"."
   :type '(repeat string)
   :group 'tuareg-faces)
@@ -922,10 +922,11 @@ Eglot faces only exist once a recent enough Eglot has been loaded."
 
 (defun tuareg--gospel-fontify-type (end)
   "Fontify the type starting at point and leave point after it.
-The type stops before an unmatched \")\", a \"=\", one of
+The type stops before an unmatched \")\", a \"=\", \"mutable\", one of
 `tuareg-gospel-keywords', or at END."
   (tuareg--gospel-skip end)
-  (let ((stop (concat "[()=]\\|" (regexp-opt tuareg-gospel-keywords 'symbols)))
+  (let ((stop (concat "[()=]\\|" (regexp-opt (cons "mutable" tuareg-gospel-keywords)
+                                         'symbols)))
         (depth 0)
         (beg (point))
         (last (point))                  ; end of the last piece of the type
@@ -985,10 +986,47 @@ optional return type."
       (forward-char)
       (tuareg--gospel-fontify-type end))))
 
+(defun tuareg--gospel-fontify-model (end)
+  "Fontify the \"model\" clause whose keyword ends at point.
+The clause is \"model name : type\" or \"model : type\".  END is the end
+of the comment body.  Leave point alone if there is no colon."
+  (let ((origin (point))
+        name-beg name-end)
+    (tuareg--gospel-skip end)
+    (when (looking-at tuareg--gospel-lid-re)
+      (setq name-beg (point)
+            name-end (match-end 0))
+      (goto-char name-end)
+      (tuareg--gospel-skip end))
+    (if (not (eq (char-after) ?:))
+        (goto-char origin)
+      (when name-beg
+        (tuareg--gospel-put-face name-beg name-end
+                                 'eglot-highlight-symbol-face 'bold))
+      (forward-char)
+      (tuareg--gospel-fontify-type end))))
+
+(defun tuareg--gospel-fontify-with (end)
+  "Fontify the variable in \"with name invariant ...\".
+Point is just after \"with\", and END is the end of the comment body.
+Leave point alone if this is not an invariant clause."
+  (let ((origin (point)))
+    (tuareg--gospel-skip end)
+    (if (not (looking-at tuareg--gospel-lid-re))
+        (goto-char origin)
+      (let ((name-beg (point))
+            (name-end (match-end 0)))
+        (goto-char name-end)
+        (tuareg--gospel-skip end)
+        (if (not (looking-at-p "invariant\\_>"))
+            (goto-char origin)
+          (tuareg--gospel-put-face name-beg name-end
+                                   'eglot-highlight-symbol-face 'bold))))))
+
 (defun tuareg-fontify-gospel-comment (state)
   "Fontify the \"(*@\" comment described by the parse STATE.
-Highlight `tuareg-gospel-keywords', declarations of functions and
-predicates, and nested comments, and leave the rest of the text plain.
+Highlight keywords, declarations of functions and predicates, \"model\"
+and \"with\" clauses, and nested comments, and leave the rest of the text plain.
 Return nil, as all faces are applied here."
   (save-excursion
     (let* ((beg (nth 8 state))
@@ -1008,14 +1046,17 @@ Return nil, as all faces are applied here."
       (goto-char (+ beg 3))             ; skip the opening "(*@"
       (while (re-search-forward regexp end t)
         (if (not (match-beginning 1))
-            (progn
+            (let ((word (match-string 0)))
               (put-text-property
                (match-beginning 0) (match-end 0) 'face
-               (if (member (match-string 0) tuareg-gospel-expression-keywords)
+               (if (member word tuareg-gospel-expression-keywords)
                    'font-lock-keyword-face
                  'tuareg-font-lock-governing-face))
-              (when (member (match-string 0) '("function" "predicate"))
-                (tuareg--gospel-fontify-declaration body-end)))
+              (pcase word
+                ((or "function" "predicate")
+                 (tuareg--gospel-fontify-declaration body-end))
+                ("model" (tuareg--gospel-fontify-model body-end))
+                ("with" (tuareg--gospel-fontify-with body-end))))
           ;; A nested comment: find its end (it may itself nest).
           (let ((start (match-beginning 1)))
             (goto-char start)
